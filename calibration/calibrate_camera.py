@@ -2,12 +2,13 @@
 
 import argparse
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from zipfile import BadZipFile, ZipFile
 
 import cv2
 import numpy as np
 
-from capture_checkerboard import PATTERN_SIZE, save_archive
+from capture_checkerboard import PATTERN_SIZE
 
 
 def read_frame_size(sample, path):
@@ -48,7 +49,27 @@ def select_views(image_points, max_views):
     return [image_points[index] for index in sorted(selected)]
 
 
+def save_calibration(output, camera_matrix, dist_coeffs, image_size, rms):
+    with TemporaryDirectory(dir=output.parent) as temp_dir:
+        temp_path = Path(temp_dir) / "calibration.yaml"
+        storage = cv2.FileStorage(str(temp_path), cv2.FILE_STORAGE_WRITE)
+        try:
+            if not storage.isOpened():
+                raise OSError(f"Could not write calibration file {output}.")
+            storage.write("camera_matrix", camera_matrix)
+            storage.write("dist_coeffs", dist_coeffs)
+            storage.write("image_width", image_size[0])
+            storage.write("image_height", image_size[1])
+            storage.write("rms", rms)
+        finally:
+            storage.release()
+        temp_path.replace(output)
+
+
 def calibrate(sample_dir, square_size, output, max_views=0):
+    if output.suffix.lower() not in (".yaml", ".yml"):
+        raise ValueError("Calibration output must have a .yaml or .yml extension.")
+
     samples = sorted(sample_dir.glob("sample_*.npz"))
     if len(samples) < 3:
         raise ValueError(f"Need at least three checkerboard views in {sample_dir}; found {len(samples)}.")
@@ -83,8 +104,7 @@ def calibrate(sample_dir, square_size, output, max_views=0):
     if not np.isfinite(rms) or not np.isfinite(camera_matrix).all() or not np.isfinite(dist_coeffs).all():
         raise ValueError("Calibration produced invalid parameters. Capture more varied checkerboard views.")
 
-    save_archive(output, camera_matrix=camera_matrix, dist_coeffs=dist_coeffs,
-                 image_size=np.array(image_size), rms=rms)
+    save_calibration(output, camera_matrix, dist_coeffs, image_size, rms)
     print(f"RMS reprojection error: {rms:.3f} pixels.")
     print(f"Saved {output}.")
 
@@ -93,8 +113,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--input-dir", type=Path, default=Path("checkerboard_samples"),
                         help="Sample directory (default: checkerboard_samples).")
-    parser.add_argument("--output", type=Path, default=Path("calibration_data.npz"),
-                        help="Calibration file (default: calibration_data.npz).")
+    parser.add_argument("--output", type=Path, default=Path("calibration.yaml"),
+                        help="OpenCV YAML calibration file (default: calibration.yaml).")
     parser.add_argument("--square-size", type=float, default=1.0,
                         help="Checkerboard square side length (default: 1 square unit).")
     parser.add_argument("--max-views", type=int, default=0,

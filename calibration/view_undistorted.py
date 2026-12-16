@@ -12,14 +12,33 @@ WINDOW_NAME = "Camera stream"
 OUTPUT_DIR = Path("undistorted_images")
 cv2.namedWindow(WINDOW_NAME, cv2.WINDOW_NORMAL)
 
-def show_stream(camera_index, calibration_path):
-    with np.load(calibration_path, allow_pickle=False) as calibration:
-        camera_matrix = calibration["camera_matrix"]
-        dist_coeffs = calibration["dist_coeffs"]
-        image_size = tuple(int(dimension) for dimension in calibration["image_size"])
+def load_calibration(path):
+    if path.suffix.lower() == ".npz":
+        with np.load(path, allow_pickle=False) as calibration:
+            camera_matrix = calibration["camera_matrix"]
+            dist_coeffs = calibration["dist_coeffs"]
+            image_size = tuple(int(dimension) for dimension in calibration["image_size"])
+    else:
+        storage = cv2.FileStorage(str(path), cv2.FILE_STORAGE_READ)
+        try:
+            if not storage.isOpened():
+                raise OSError(f"Could not open calibration file {path}.")
+            camera_matrix = storage.getNode("camera_matrix").mat()
+            dist_coeffs = storage.getNode("dist_coeffs").mat()
+            image_size = (int(storage.getNode("image_width").real()),
+                          int(storage.getNode("image_height").real()))
+        finally:
+            storage.release()
 
+    if camera_matrix is None or dist_coeffs is None:
+        raise ValueError("Calibration file is missing the camera matrix or distortion coefficients.")
     if len(image_size) != 2 or min(image_size) <= 0:
         raise ValueError("Calibration file has an invalid image size.")
+    return camera_matrix, dist_coeffs, image_size
+
+
+def show_stream(camera_index, calibration_path):
+    camera_matrix, dist_coeffs, image_size = load_calibration(calibration_path)
     width, height = image_size
     camera = cv2.VideoCapture(camera_index)
     camera.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc('M', 'J', 'P', 'G'))
@@ -68,8 +87,8 @@ def show_stream(camera_index, calibration_path):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--camera", type=int, default=0, help="Camera index (default: 0).")
-    parser.add_argument("--calibration", type=Path, default=Path("calibration_data.npz"),
-                        help="Calibration file (default: calibration_data.npz).")
+    parser.add_argument("--calibration", type=Path, default=Path("calibration.yaml"),
+                        help="OpenCV YAML or legacy NPZ calibration file (default: calibration.yaml).")
     args = parser.parse_args()
     try:
         show_stream(args.camera, args.calibration)
