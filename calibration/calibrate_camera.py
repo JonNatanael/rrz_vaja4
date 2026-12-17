@@ -3,7 +3,7 @@
 import argparse
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from zipfile import BadZipFile, ZipFile
+from zipfile import BadZipFile
 
 import cv2
 import numpy as np
@@ -11,21 +11,19 @@ import numpy as np
 from capture_checkerboard import PATTERN_SIZE
 
 
-def read_frame_size(sample, path):
-    with sample.open("frame.npy") as frame:
-        version = np.lib.format.read_magic(frame)
-        if version == (1, 0):
-            shape, _, _ = np.lib.format.read_array_header_1_0(frame)
-        elif version in ((2, 0), (3, 0)):
-            # The shape fields use ASCII in both formats.
-            shape, _, _ = np.lib.format.read_array_header_2_0(frame)
-        else:
-            raise ValueError(f"{path} contains an unsupported frame format.")
-
-    if len(shape) not in (2, 3) or min(shape[:2]) <= 0:
-        raise ValueError(f"{path} contains an invalid frame.")
-    height, width = shape[:2]
-    return width, height
+def load_sample(path):
+    """Load corners and validate the dimensions of the matching PNG image."""
+    image_path = path.with_suffix(".png")
+    frame = cv2.imread(str(image_path), cv2.IMREAD_UNCHANGED)
+    if frame is None:
+        raise ValueError(f"Missing or unreadable sample image: {image_path}.")
+    height, width = frame.shape[:2]
+    with np.load(path, allow_pickle=False) as sample:
+        corners = np.asarray(sample["corners"], dtype=np.float32)
+    columns, rows = PATTERN_SIZE
+    if corners.shape != (columns * rows, 1, 2) or not np.isfinite(corners).all():
+        raise ValueError(f"{path} contains invalid checkerboard corners.")
+    return corners, (width, height)
 
 
 def select_views(image_points, max_views):
@@ -81,13 +79,7 @@ def calibrate(sample_dir, square_size, output, max_views=0):
     image_points = []
     image_size = None
     for path in samples:
-        with ZipFile(path) as sample:
-            sample_size = read_frame_size(sample, path)
-            with sample.open("corners.npy") as corners_file:
-                corners = np.asarray(np.load(corners_file, allow_pickle=False), dtype=np.float32)
-
-        if corners.shape != (columns * rows, 1, 2) or not np.isfinite(corners).all():
-            raise ValueError(f"{path} contains invalid checkerboard corners.")
+        corners, sample_size = load_sample(path)
         if image_size is None:
             image_size = sample_size
         elif image_size != sample_size:
@@ -99,7 +91,9 @@ def calibrate(sample_dir, square_size, output, max_views=0):
     print(f"Calibrating with {len(selected_points)} of {len(image_points)} saved views...", flush=True)
     rms, camera_matrix, dist_coeffs, _, _ = cv2.calibrateCamera(
         [object_grid] * len(selected_points), selected_points, image_size, None, None,
-        flags=getattr(cv2, "CALIB_USE_LU", 0),
+        # flags=getattr(cv2, "CALIB_USE_LU", 0) | cv2.CALIB_FIX_K3 | cv2.CALIB_ZERO_TANGENT_DIST | cv2.CALIB_RATIONAL_MODEL,
+        # flags=getattr(cv2, "CALIB_USE_LU", 0) | cv2.CALIB_ZERO_TANGENT_DIST | cv2.CALIB_RATIONAL_MODEL,
+        flags=0,
     )
     if not np.isfinite(rms) or not np.isfinite(camera_matrix).all() or not np.isfinite(dist_coeffs).all():
         raise ValueError("Calibration produced invalid parameters. Capture more varied checkerboard views.")
@@ -112,7 +106,7 @@ def calibrate(sample_dir, square_size, output, max_views=0):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--input-dir", type=Path, default=Path("checkerboard_samples"),
-                        help="Sample directory (default: checkerboard_samples).")
+                        help="Directory of matching sample_*.png images and sample_*.npz corners.")
     parser.add_argument("--output", type=Path, default=Path("calibration.yaml"),
                         help="OpenCV YAML calibration file (default: calibration.yaml).")
     parser.add_argument("--square-size", type=float, default=1.0,

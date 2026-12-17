@@ -1,4 +1,4 @@
-"""Capture raw frames and corresponding checkerboard corners from a camera."""
+"""Capture matching sample_<timestamp>.png images and corner-only .npz files."""
 
 import argparse
 from pathlib import Path
@@ -16,15 +16,18 @@ DETECTION_FLAGS = (
 REFINEMENT_CRITERIA = (cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_MAX_ITER, 30, 0.001)
 MIN_CORNER_SHIFT = 0.02  # Fraction of the image diagonal.
 WINDOW_NAME = "Checkerboard capture"
-cv2.namedWindow(WINDOW_NAME, cv2.WINDOW_NORMAL)
 
 
-def save_archive(path, **arrays):
-    """Write all arrays before publishing the archive at its final path."""
+def save_sample(path, frame, corners):
+    """Publish the lossless image first, then its matching corner archive."""
     with TemporaryDirectory(dir=path.parent) as temp_dir:
-        temp_path = Path(temp_dir) / "data.npz"
-        np.savez(temp_path, **arrays)
-        temp_path.replace(path)
+        image_path = Path(temp_dir) / "image.png"
+        corners_path = Path(temp_dir) / "corners.npz"
+        if not cv2.imwrite(str(image_path), frame):
+            raise OSError(f"Could not write image {path.with_suffix('.png')}.")
+        np.savez(corners_path, corners=corners)
+        image_path.replace(path.with_suffix(".png"))
+        corners_path.replace(path)
 
 
 def is_new_view(corners, previous_corners, min_shift):
@@ -66,9 +69,9 @@ def capture_samples(camera_index, size, output_dir):
                 min_shift = MIN_CORNER_SHIFT * np.hypot(width, height)
                 if is_new_view(corners, previous_corners, min_shift):
                     path = output_dir / f"sample_{time_ns()}.npz"
-                    save_archive(path, frame=frame, corners=corners)
+                    save_sample(path, frame, corners)
                     previous_corners = corners
-                    print(f"Saved {path} ({width}x{height}).")
+                    print(f"Saved {path.with_suffix('.png')} and {path} ({width}x{height}).")
 
                 preview = frame.copy()
                 cv2.drawChessboardCorners(preview, PATTERN_SIZE, corners, found)
@@ -83,6 +86,8 @@ def capture_samples(camera_index, size, output_dir):
 
 
 def main():
+    cv2.namedWindow(WINDOW_NAME, cv2.WINDOW_NORMAL)
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--camera", type=int, default=0, help="Camera index (default: 0).")
     parser.add_argument("--size", type=int, nargs=2, metavar=("WIDTH", "HEIGHT"),
